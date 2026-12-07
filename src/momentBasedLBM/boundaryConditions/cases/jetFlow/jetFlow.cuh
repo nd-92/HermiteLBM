@@ -100,7 +100,7 @@ namespace LBM
                 const scalar_t y = point.value<axis::Y, scalar_t>() - center<axis::Y>();
                 const scalar_t r = math::sqrt(math::pow<2>(x) + math::pow<2>(y));
 
-                const scalar_t A = topHat::profile(r);
+                const scalar_t A = topHat::apply(r);
 
                 const scalar_t U_z = A * device::U_Back[2];
 
@@ -119,7 +119,7 @@ namespace LBM
 
                 if constexpr (OutletNeumannPi)
                 {
-                    equilibrium_moment(moments);
+                    equilibrium::apply(moments);
                 }
             }
             else
@@ -150,7 +150,7 @@ namespace LBM
 
             if constexpr (!OutletNeumannPi)
             {
-                equilibrium_moment(moments);
+                equilibrium::apply(moments);
             }
         }
 

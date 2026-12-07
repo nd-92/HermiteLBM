@@ -95,10 +95,10 @@ namespace LBM
             moments[0] = rho0();
 
             // Wall velocities
-            constant::profile(boundaryNormal, moments);
+            velocityBoundaryCondition::apply<Base::periodic<axis::X>(), Base::periodic<axis::Y>(), Base::periodic<axis::Z>()>(boundaryNormal, moments);
 
             // Apply a full non-equilibrium profile to the walls
-            nonEquilibrium::profile(moments, boundaryNormal, sharedBuffer, tidInterior);
+            nonEquilibrium::apply(moments, boundaryNormal, sharedBuffer, tidInterior);
 
             return;
         }
