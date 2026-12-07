@@ -91,48 +91,14 @@ namespace LBM
             // Get the ID in the shared memory buffer of the interior point
             const device::label_t tidInterior = idxInterior(Tx, boundaryNormal);
 
-            // Now get density and the velocities from the interior
-            const scalar_t Ux_interior = sharedBuffer[idxShared<1>(tidInterior)];
-            const scalar_t Uy_interior = sharedBuffer[idxShared<2>(tidInterior)];
-            const scalar_t Uz_interior = sharedBuffer[idxShared<3>(tidInterior)];
-
-            // Branchless boundary condition implementation
-            const scalar_t not_x_boundary = static_cast<scalar_t>(!(boundaryNormal.isWest<bool>() || boundaryNormal.isEast<bool>()));
-            const scalar_t not_y_boundary = static_cast<scalar_t>(!(boundaryNormal.isSouth<bool>() || boundaryNormal.isNorth<bool>()));
-            const scalar_t not_z_boundary = static_cast<scalar_t>(!(boundaryNormal.isBack<bool>() || boundaryNormal.isFront<bool>()));
-
-            const scalar_t x_normal = static_cast<scalar_t>(boundaryNormal.isWest<int8_t>() - boundaryNormal.isEast<int8_t>());
-            const scalar_t y_normal = static_cast<scalar_t>(boundaryNormal.isSouth<int8_t>() - boundaryNormal.isNorth<int8_t>());
-            const scalar_t z_normal = static_cast<scalar_t>(boundaryNormal.isBack<int8_t>() - boundaryNormal.isFront<int8_t>());
-
             // Fixed density wall (low Mach number)
             moments[0] = rho0();
 
             // Wall velocities
-            const scalar_t nBoundaries = boundaryNormal.template countBoundaries<scalar_t>();
-            const symmetricTensor boundarySwitches = {boundaryNormal.template isWest<scalar_t>(), boundaryNormal.template isEast<scalar_t>(), boundaryNormal.template isNorth<scalar_t>(), boundaryNormal.template isSouth<scalar_t>(), boundaryNormal.template isBack<scalar_t>(), boundaryNormal.template isFront<scalar_t>()};
-            velocityBoundaryCondition::apply<0, 1, 2, 3, 4, 5>(moments, boundarySwitches, nBoundaries);
+            constant::profile(boundaryNormal, moments);
 
-            // The x derivative is positive if West wall. Subtract if East.
-            const scalar_t dUxdx = (Ux_interior - moments[axis::index<axis::X>()]) * x_normal * not_y_boundary * not_z_boundary;
-            const scalar_t dUydx = (Uy_interior - moments[axis::index<axis::Y>()]) * x_normal * not_y_boundary * not_z_boundary;
-            const scalar_t dUzdx = (Uz_interior - moments[axis::index<axis::Z>()]) * x_normal * not_y_boundary * not_z_boundary;
-
-            const scalar_t dUxdy = (Ux_interior - moments[axis::index<axis::X>()]) * y_normal * not_x_boundary * not_z_boundary;
-            const scalar_t dUydy = (Uy_interior - moments[axis::index<axis::Y>()]) * y_normal * not_x_boundary * not_z_boundary;
-            const scalar_t dUzdy = (Uz_interior - moments[axis::index<axis::Z>()]) * y_normal * not_x_boundary * not_z_boundary;
-
-            const scalar_t dUxdz = (Ux_interior - moments[axis::index<axis::X>()]) * z_normal * not_x_boundary * not_y_boundary;
-            const scalar_t dUydz = (Uy_interior - moments[axis::index<axis::Y>()]) * z_normal * not_x_boundary * not_y_boundary;
-            const scalar_t dUzdz = (Uz_interior - moments[axis::index<axis::Z>()]) * z_normal * not_x_boundary * not_y_boundary;
-
-            // No-slip wall (velocity gradient)
-            moments[axis::index<axis::X, axis::X>()] = (moments[axis::index<axis::X>()] * moments[axis::index<axis::X>()]) - (device::tau * velocitySetBase::cs2<scalar_t, 2>() * dUxdx);
-            moments[axis::index<axis::X, axis::Y>()] = (moments[axis::index<axis::X>()] * moments[axis::index<axis::Y>()]) - (device::tau * velocitySetBase::cs2<scalar_t>() * (dUxdy + dUydx));
-            moments[axis::index<axis::X, axis::Z>()] = (moments[axis::index<axis::X>()] * moments[axis::index<axis::Z>()]) - (device::tau * velocitySetBase::cs2<scalar_t>() * (dUxdz + dUzdx));
-            moments[axis::index<axis::Y, axis::Y>()] = (moments[axis::index<axis::Y>()] * moments[axis::index<axis::Y>()]) - (device::tau * velocitySetBase::cs2<scalar_t, 2>() * dUydy);
-            moments[axis::index<axis::Y, axis::Z>()] = (moments[axis::index<axis::Y>()] * moments[axis::index<axis::Z>()]) - (device::tau * velocitySetBase::cs2<scalar_t>() * (dUydz + dUzdy));
-            moments[axis::index<axis::Z, axis::Z>()] = (moments[axis::index<axis::Z>()] * moments[axis::index<axis::Z>()]) - (device::tau * velocitySetBase::cs2<scalar_t, 2>() * dUzdz);
+            // Apply a full non-equilibrium profile to the walls
+            nonEquilibrium::profile(moments, boundaryNormal, sharedBuffer, tidInterior);
 
             return;
         }
