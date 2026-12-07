@@ -51,6 +51,7 @@ SourceFiles
 #define __MBLBM_CASES_CUH
 
 #include "velocityProfiles.cuh"
+#include "secondOrderMomentProfiles.cuh"
 
 #include "channel/channelFlow.cuh"
 #include "jetFlow/jetFlow.cuh"

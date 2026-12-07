@@ -91,10 +91,10 @@ namespace LBM
             moments[0] = rho0();
 
             // No-slip wall
-            noSlip::profile(moments);
+            noSlip::apply(moments);
 
             // Apply a full non-equilibrium profile to the walls
-            nonEquilibrium::profile(moments, boundaryNormal, sharedBuffer, tidInterior);
+            nonEquilibrium::apply(moments, boundaryNormal, sharedBuffer, tidInterior);
 
             return;
         }

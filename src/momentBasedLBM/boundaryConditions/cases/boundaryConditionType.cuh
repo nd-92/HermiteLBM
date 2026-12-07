@@ -55,36 +55,16 @@ SourceFiles
 
 namespace LBM
 {
-    template <const device::label_t moment>
-    deviceFunctionReturnType static inline constexpr device::label_t idxShared(const device::label_t tidInterior) noexcept
-    {
-        return (tidInterior * NUMBER_MOMENTS<device::label_t>()) + label_constant<moment>();
-    }
-
-    template <const axis::type alpha, const axis::type beta>
-    deviceFunctionReturnType static inline constexpr scalar_t equilibrium_moment_impl(const momentsArray &moments) noexcept
-    {
-        return moments[axis::index<alpha>()] * moments[axis::index<beta>()];
-    }
-
-    template <const axis::type alpha, const axis::type beta>
-    __device__ static inline constexpr void equilibrium_moment(momentsArray &moments) noexcept
-    {
-        moments[axis::index<alpha, beta>()] = equilibrium_moment_impl<alpha, beta>(moments);
-    }
-
     /**
-     * @brief Apply an equilibrium boundary condition to the second order moments
-     * @param[out] moments Moment array (rho, U, Pi)
+     * @brief Returns the index of the moment in shared memory based on the thread ID and the moment type
+     * @tparam moment The index of the moment
+     * @param[in] tid The thread ID of the node
+     * @return The index of the moment in shared memory
      **/
-    __device__ static inline constexpr void equilibrium_moment(momentsArray &moments) noexcept
+    template <const device::label_t moment>
+    deviceFunctionReturnType static inline constexpr device::label_t idxShared(const device::label_t tid) noexcept
     {
-        equilibrium_moment<axis::X, axis::X>(moments);
-        equilibrium_moment<axis::X, axis::Y>(moments);
-        equilibrium_moment<axis::X, axis::Z>(moments);
-        equilibrium_moment<axis::Y, axis::Y>(moments);
-        equilibrium_moment<axis::Y, axis::Z>(moments);
-        equilibrium_moment<axis::Z, axis::Z>(moments);
+        return (tid * NUMBER_MOMENTS<device::label_t>()) + label_constant<moment>();
     }
 
     /**
@@ -109,7 +89,7 @@ namespace LBM
             device::constexpr_for<0, NUMBER_MOMENTS()>(
                 [&](const auto moment)
                 {
-                    const device::label_t ID = tid * label_constant<NUMBER_MOMENTS()>() + label_constant<moment>();
+                    const device::label_t ID = idxShared<moment>(tid);
                     sharedBuffer[ID] = moments[moment];
                 });
 

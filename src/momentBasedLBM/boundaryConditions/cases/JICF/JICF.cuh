@@ -122,13 +122,13 @@ namespace LBM
             {
                 // Do the Blasius velocity profile
                 const scalar_t x = point.value<axis::X, scalar_t>();
-                const scalar_t U_z = Blasius::profile(x) * device::U_West[0] / R();
+                const scalar_t U_z = Blasius::apply(x) * device::U_West[0] / R();
 
                 // Do the top hat velocity profile
                 const scalar_t y = point.value<axis::Y, scalar_t>() - center<axis::Y>();
                 const scalar_t z = point.value<axis::Z, scalar_t>() - center<axis::Z>();
                 const scalar_t r = math::sqrt(math::pow<2>(y) + math::pow<2>(z));
-                const scalar_t A = topHat::profile(r);
+                const scalar_t A = topHat::apply(r);
                 const scalar_t U_x = A * device::U_West[0];
 
                 if constexpr (InletNeumannRho)
@@ -147,7 +147,7 @@ namespace LBM
 
                 if constexpr (OutletNeumannPi)
                 {
-                    equilibrium_moment(moments);
+                    equilibrium::apply(moments);
                 }
             }
             else
@@ -180,7 +180,7 @@ namespace LBM
 
             if constexpr (!OutletNeumannPi)
             {
-                equilibrium_moment(moments);
+                equilibrium::apply(moments);
             }
         }
 
