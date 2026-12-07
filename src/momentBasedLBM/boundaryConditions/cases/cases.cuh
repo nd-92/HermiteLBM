@@ -50,6 +50,9 @@ SourceFiles
 #ifndef __MBLBM_CASES_CUH
 #define __MBLBM_CASES_CUH
 
+#include "velocityProfiles.cuh"
+#include "secondOrderMomentProfiles.cuh"
+
 #include "channel/channelFlow.cuh"
 #include "jetFlow/jetFlow.cuh"
 #include "lidDrivenCavity/lidDrivenCavity.cuh"

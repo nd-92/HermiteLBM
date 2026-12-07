@@ -10,7 +10,7 @@
 /*---------------------------------------------------------------------------*\
 
 Copyright (C) 2023 UDESC Geoenergia Lab
-Authors: Nathan Duggins, Vinicius Czarnobay, Breno Gemelgo (Geoenergia Lab, UDESC)
+Authors: Nathan Duggins (Geoenergia Lab, UDESC)
 
 This implementation is derived from concepts and algorithms developed in:
   MR-LBM: Moment Representation Lattice Boltzmann Method
@@ -92,19 +92,20 @@ namespace LBM
 
             constexpr const bool OutletNeumannPi = true;
 
+            const device::label_t tidInterior = idxInterior(Tx, boundaryNormal);
+
             if (point.value<axis::Z, device::label_t>() == static_cast<device::label_t>(0))
             {
                 const scalar_t x = point.value<axis::X, scalar_t>() - center<axis::X>();
                 const scalar_t y = point.value<axis::Y, scalar_t>() - center<axis::Y>();
                 const scalar_t r = math::sqrt(math::pow<2>(x) + math::pow<2>(y));
 
-                const scalar_t A = (math::erf((device::L_char - static_cast<scalar_t>(2) * r) / (static_cast<scalar_t>(2) * math::sqrt(device::sigma))) + math::erf((device::L_char + static_cast<scalar_t>(2) * r) / (static_cast<scalar_t>(2) * math::sqrt(device::sigma)))) / (static_cast<scalar_t>(2) * math::erf(device::L_char / (static_cast<scalar_t>(2) * math::sqrt(device::sigma))));
+                const scalar_t A = topHat::apply(r);
 
                 const scalar_t U_z = A * device::U_Back[2];
 
                 if constexpr (InletNeumannRho)
                 {
-                    const device::label_t tidInterior = idxInterior(Tx, boundaryNormal);
                     moments[0] = sharedBuffer[idxShared<0>(tidInterior)];
                 }
                 else
@@ -118,13 +119,11 @@ namespace LBM
 
                 if constexpr (OutletNeumannPi)
                 {
-                    Base::equilibrium_moment(moments);
+                    equilibrium::apply(moments);
                 }
             }
             else
             {
-                const device::label_t tidInterior = idxInterior(Tx, boundaryNormal);
-
                 if constexpr (OutletNeumannRho)
                 {
                     moments[0] = sharedBuffer[idxShared<0>(tidInterior)];
@@ -151,7 +150,7 @@ namespace LBM
 
             if constexpr (!OutletNeumannPi)
             {
-                Base::equilibrium_moment(moments);
+                equilibrium::apply(moments);
             }
         }
 
@@ -160,16 +159,6 @@ namespace LBM
         deviceFunctionReturnType static inline constexpr scalar_t center() noexcept
         {
             return static_cast<scalar_t>(0.5) * static_cast<scalar_t>(device::latticeMesh::nPoints[alpha] - static_cast<device::label_t>(1));
-        }
-
-        deviceFunctionReturnType static inline constexpr scalar_t dudx(const scalar_t x, const scalar_t y) noexcept
-        {
-            return -(x * (math::exp(-math::pow<2>(device::L_char - static_cast<scalar_t>(2) * math::sqrt(math::pow<2>(x) + math::pow<2>(y))) / (static_cast<scalar_t>(4) * device::sigma)) - math::exp(-math::pow<2>(device::L_char + static_cast<scalar_t>(2) * math::sqrt(math::pow<2>(x) + math::pow<2>(y))) / (static_cast<scalar_t>(4) * device::sigma)))) / (math::sqrt(device::sigma) * math::constants::sqrtpi<scalar_t>() * math::erf(device::L_char / (static_cast<scalar_t>(2) * math::sqrt(device::sigma))) * math::sqrt(math::pow<2>(x) + math::pow<2>(y)));
-        }
-
-        deviceFunctionReturnType static inline constexpr scalar_t dudy(const scalar_t x, const scalar_t y) noexcept
-        {
-            return -(y * (math::exp(-math::pow<2>(device::L_char - static_cast<scalar_t>(2) * math::sqrt(math::pow<2>(x) + math::pow<2>(y))) / (static_cast<scalar_t>(4) * device::sigma)) - math::exp(-math::pow<2>(device::L_char + static_cast<scalar_t>(2) * math::sqrt(math::pow<2>(x) + math::pow<2>(y))) / (static_cast<scalar_t>(4) * device::sigma)))) / (math::sqrt(device::sigma) * math::constants::sqrtpi<scalar_t>() * math::erf(device::L_char / (static_cast<scalar_t>(2) * math::sqrt(device::sigma))) * math::sqrt(math::pow<2>(x) + math::pow<2>(y)));
         }
     };
 }

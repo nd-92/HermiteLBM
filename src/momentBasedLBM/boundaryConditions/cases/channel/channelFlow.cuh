@@ -10,7 +10,7 @@
 /*---------------------------------------------------------------------------*\
 
 Copyright (C) 2023 UDESC Geoenergia Lab
-Authors: Nathan Duggins, Vinicius Czarnobay, Breno Gemelgo (Geoenergia Lab, UDESC)
+Authors: Nathan Duggins (Geoenergia Lab, UDESC)
 
 This implementation is derived from concepts and algorithms developed in:
   MR-LBM: Moment Representation Lattice Boltzmann Method
@@ -87,42 +87,14 @@ namespace LBM
             // Get the ID in the shared memory buffer of the interior point
             const device::label_t tidInterior = idxInterior(Tx, boundaryNormal);
 
-            // Now get density and the velocities from the interior
-            const scalar_t Ux_interior = sharedBuffer[idxShared<1>(tidInterior)];
-            const scalar_t Uy_interior = sharedBuffer[idxShared<2>(tidInterior)];
-            const scalar_t Uz_interior = sharedBuffer[idxShared<3>(tidInterior)];
-
-            // Branchless boundary condition implementation
-            const scalar_t not_x_boundary = static_cast<scalar_t>(!(boundaryNormal.isWest<bool>() || boundaryNormal.isEast<bool>()));
-            const scalar_t not_y_boundary = static_cast<scalar_t>(!(boundaryNormal.isSouth<bool>() || boundaryNormal.isNorth<bool>()));
-
-            const scalar_t x_normal = static_cast<scalar_t>(boundaryNormal.isWest<int8_t>() - boundaryNormal.isEast<int8_t>());
-            const scalar_t y_normal = static_cast<scalar_t>(boundaryNormal.isSouth<int8_t>() - boundaryNormal.isNorth<int8_t>());
-
-            // The x derivative is positive if West wall. Subtract if East.
-            const scalar_t dUxdx = Ux_interior * x_normal * not_y_boundary;
-            const scalar_t dUydx = Uy_interior * x_normal * not_y_boundary;
-            const scalar_t dUzdx = Uz_interior * x_normal * not_y_boundary;
-
-            const scalar_t dUxdy = Ux_interior * y_normal * not_x_boundary;
-            const scalar_t dUydy = Uy_interior * y_normal * not_x_boundary;
-            const scalar_t dUzdy = Uz_interior * y_normal * not_x_boundary;
-
             // Fixed gradient wall
             moments[0] = rho0();
 
             // No-slip wall
-            moments[1] = static_cast<scalar_t>(0);
-            moments[2] = static_cast<scalar_t>(0);
-            moments[3] = static_cast<scalar_t>(0);
+            noSlip::apply(moments);
 
-            // No-slip wall (velocity gradient)
-            moments[axis::index<axis::X, axis::X>()] = -static_cast<scalar_t>(2) * device::tau * velocitySetBase::cs2<scalar_t>() * dUxdx;
-            moments[axis::index<axis::X, axis::Y>()] = -device::tau * velocitySetBase::cs2<scalar_t>() * (dUxdy + dUydx);
-            moments[axis::index<axis::X, axis::Z>()] = -device::tau * velocitySetBase::cs2<scalar_t>() * (dUzdx);
-            moments[axis::index<axis::Y, axis::Y>()] = -static_cast<scalar_t>(2) * device::tau * velocitySetBase::cs2<scalar_t>() * dUydy;
-            moments[axis::index<axis::Y, axis::Z>()] = -device::tau * velocitySetBase::cs2<scalar_t>() * (dUzdy);
-            moments[axis::index<axis::Z, axis::Z>()] = static_cast<scalar_t>(0);
+            // Apply a full non-equilibrium profile to the walls
+            nonEquilibrium::apply(moments, boundaryNormal, sharedBuffer, tidInterior);
 
             return;
         }
