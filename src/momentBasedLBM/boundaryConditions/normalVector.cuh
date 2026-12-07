@@ -214,6 +214,12 @@ namespace LBM
     public:
         using Base = normalVectorBase;
 
+        template <const axis::type alpha>
+        __device__ static inline consteval bool periodic() noexcept
+        {
+            return Periodic.value<alpha>();
+        }
+
         /**
          * @brief Constructs a normalVector from current thread indices
          * @param[in] point The spatial coordinate of the point

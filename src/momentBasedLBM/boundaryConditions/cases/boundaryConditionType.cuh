@@ -55,6 +55,38 @@ SourceFiles
 
 namespace LBM
 {
+    template <const device::label_t moment>
+    deviceFunctionReturnType static inline constexpr device::label_t idxShared(const device::label_t tidInterior) noexcept
+    {
+        return (tidInterior * NUMBER_MOMENTS<device::label_t>()) + label_constant<moment>();
+    }
+
+    template <const axis::type alpha, const axis::type beta>
+    deviceFunctionReturnType static inline constexpr scalar_t equilibrium_moment_impl(const momentsArray &moments) noexcept
+    {
+        return moments[axis::index<alpha>()] * moments[axis::index<beta>()];
+    }
+
+    template <const axis::type alpha, const axis::type beta>
+    __device__ static inline constexpr void equilibrium_moment(momentsArray &moments) noexcept
+    {
+        moments[axis::index<alpha, beta>()] = equilibrium_moment_impl<alpha, beta>(moments);
+    }
+
+    /**
+     * @brief Apply an equilibrium boundary condition to the second order moments
+     * @param[out] moments Moment array (rho, U, Pi)
+     **/
+    __device__ static inline constexpr void equilibrium_moment(momentsArray &moments) noexcept
+    {
+        equilibrium_moment<axis::X, axis::X>(moments);
+        equilibrium_moment<axis::X, axis::Y>(moments);
+        equilibrium_moment<axis::X, axis::Z>(moments);
+        equilibrium_moment<axis::Y, axis::Y>(moments);
+        equilibrium_moment<axis::Y, axis::Z>(moments);
+        equilibrium_moment<axis::Z, axis::Z>(moments);
+    }
+
     /**
      * @class boundaryConditionType
      * @brief Base class to determine periodicity of a particular boundary condition setup
@@ -82,20 +114,6 @@ namespace LBM
                 });
 
             block::sync();
-        }
-
-        /**
-         * @brief Apply an equilibrium boundary condition to the second order moments
-         * @param[out] moments Moment array (rho, U, Pi)
-         **/
-        __device__ static inline constexpr void equilibrium_moment(momentsArray &moments) noexcept
-        {
-            moments[axis::index<axis::X, axis::X>()] = moments[axis::index<axis::X>()] * moments[axis::index<axis::X>()];
-            moments[axis::index<axis::X, axis::Y>()] = moments[axis::index<axis::X>()] * moments[axis::index<axis::Y>()];
-            moments[axis::index<axis::X, axis::Z>()] = moments[axis::index<axis::X>()] * moments[axis::index<axis::Z>()];
-            moments[axis::index<axis::Y, axis::Y>()] = moments[axis::index<axis::Y>()] * moments[axis::index<axis::Y>()];
-            moments[axis::index<axis::Y, axis::Z>()] = moments[axis::index<axis::Y>()] * moments[axis::index<axis::Z>()];
-            moments[axis::index<axis::Z, axis::Z>()] = moments[axis::index<axis::Z>()] * moments[axis::index<axis::Z>()];
         }
 
         /**
@@ -164,12 +182,6 @@ namespace LBM
         deviceFunctionReturnType static inline constexpr device::label_t idxInterior(const thread::coordinate &Tx, const NormalVector &boundaryNormal) noexcept
         {
             return block::idx(Tx.value<axis::X>() + boundaryOffset<axis::X>(boundaryNormal), Tx.value<axis::Y>() + boundaryOffset<axis::Y>(boundaryNormal), Tx.value<axis::Z>() + boundaryOffset<axis::Z>(boundaryNormal));
-        }
-
-        template <const device::label_t moment>
-        deviceFunctionReturnType static inline constexpr device::label_t idxShared(const device::label_t tidInterior) noexcept
-        {
-            return (tidInterior * NUMBER_MOMENTS<device::label_t>()) + label_constant<moment>();
         }
 
         /**
