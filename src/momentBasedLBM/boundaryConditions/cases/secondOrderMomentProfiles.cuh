@@ -54,6 +54,7 @@ namespace LBM
 {
     struct equilibrium
     {
+    public:
         /**
          * @brief Calculates the equilibrium moment for a given pair of axes (alpha, beta)
          * @tparam alpha The first axis direction (X, Y or Z)
@@ -62,21 +63,9 @@ namespace LBM
          * @return The equilibrium moment for the specified axes
          **/
         template <const axis::type alpha, const axis::type beta>
-        deviceFunctionReturnType static inline constexpr scalar_t equilibrium_moment_impl(const momentsArray &moments) noexcept
+        deviceFunctionReturnType static inline constexpr scalar_t apply(const momentsArray &moments) noexcept
         {
             return moments[axis::index<alpha>()] * moments[axis::index<beta>()];
-        }
-
-        /**
-         * @brief Calculates the equilibrium moment for a given pair of axes (alpha, beta) and updates the moments array
-         * @tparam alpha The first axis direction (X, Y or Z)
-         * @tparam beta The second axis direction (X, Y or Z)
-         * @param[out] moments Moment array (rho, U, Pi)
-         **/
-        template <const axis::type alpha, const axis::type beta>
-        __device__ static inline constexpr void equilibrium_moment(momentsArray &moments) noexcept
-        {
-            moments[axis::index<alpha, beta>()] = equilibrium_moment_impl<alpha, beta>(moments);
         }
 
         /**
@@ -85,12 +74,25 @@ namespace LBM
          **/
         __device__ static inline constexpr void apply(momentsArray &moments) noexcept
         {
-            equilibrium_moment<axis::X, axis::X>(moments);
-            equilibrium_moment<axis::X, axis::Y>(moments);
-            equilibrium_moment<axis::X, axis::Z>(moments);
-            equilibrium_moment<axis::Y, axis::Y>(moments);
-            equilibrium_moment<axis::Y, axis::Z>(moments);
-            equilibrium_moment<axis::Z, axis::Z>(moments);
+            apply_impl<axis::X, axis::X>(moments);
+            apply_impl<axis::X, axis::Y>(moments);
+            apply_impl<axis::X, axis::Z>(moments);
+            apply_impl<axis::Y, axis::Y>(moments);
+            apply_impl<axis::Y, axis::Z>(moments);
+            apply_impl<axis::Z, axis::Z>(moments);
+        }
+
+    private:
+        /**
+         * @brief Calculates the equilibrium moment for a given pair of axes (alpha, beta) and updates the moments array
+         * @tparam alpha The first axis direction (X, Y or Z)
+         * @tparam beta The second axis direction (X, Y or Z)
+         * @param[out] moments Moment array (rho, U, Pi)
+         **/
+        template <const axis::type alpha, const axis::type beta>
+        __device__ static inline constexpr void apply_impl(momentsArray &moments) noexcept
+        {
+            moments[axis::index<alpha, beta>()] = apply<alpha, beta>(moments);
         }
     };
 
@@ -142,12 +144,12 @@ namespace LBM
             const scalar_t dUzdz = (Uz_interior - moments[axis::index<axis::Z>()]) * z_normal * not_x_boundary * not_y_boundary;
 
             // No-slip wall (velocity gradient)
-            moments[axis::index<axis::X, axis::X>()] = (moments[axis::index<axis::X>()] * moments[axis::index<axis::X>()]) - (device::tau * velocitySetBase::cs2<scalar_t, 2>() * dUxdx);
-            moments[axis::index<axis::X, axis::Y>()] = (moments[axis::index<axis::X>()] * moments[axis::index<axis::Y>()]) - (device::tau * velocitySetBase::cs2<scalar_t>() * (dUxdy + dUydx));
-            moments[axis::index<axis::X, axis::Z>()] = (moments[axis::index<axis::X>()] * moments[axis::index<axis::Z>()]) - (device::tau * velocitySetBase::cs2<scalar_t>() * (dUxdz + dUzdx));
-            moments[axis::index<axis::Y, axis::Y>()] = (moments[axis::index<axis::Y>()] * moments[axis::index<axis::Y>()]) - (device::tau * velocitySetBase::cs2<scalar_t, 2>() * dUydy);
-            moments[axis::index<axis::Y, axis::Z>()] = (moments[axis::index<axis::Y>()] * moments[axis::index<axis::Z>()]) - (device::tau * velocitySetBase::cs2<scalar_t>() * (dUydz + dUzdy));
-            moments[axis::index<axis::Z, axis::Z>()] = (moments[axis::index<axis::Z>()] * moments[axis::index<axis::Z>()]) - (device::tau * velocitySetBase::cs2<scalar_t, 2>() * dUzdz);
+            moments[axis::index<axis::X, axis::X>()] = equilibrium::apply<axis::X, axis::X>(moments) - (device::tau * velocitySetBase::cs2<scalar_t, 2>() * dUxdx);
+            moments[axis::index<axis::X, axis::Y>()] = equilibrium::apply<axis::X, axis::Y>(moments) - (device::tau * velocitySetBase::cs2<scalar_t>() * (dUxdy + dUydx));
+            moments[axis::index<axis::X, axis::Z>()] = equilibrium::apply<axis::X, axis::Z>(moments) - (device::tau * velocitySetBase::cs2<scalar_t>() * (dUxdz + dUzdx));
+            moments[axis::index<axis::Y, axis::Y>()] = equilibrium::apply<axis::Y, axis::Y>(moments) - (device::tau * velocitySetBase::cs2<scalar_t, 2>() * dUydy);
+            moments[axis::index<axis::Y, axis::Z>()] = equilibrium::apply<axis::Y, axis::Z>(moments) - (device::tau * velocitySetBase::cs2<scalar_t>() * (dUydz + dUzdy));
+            moments[axis::index<axis::Z, axis::Z>()] = equilibrium::apply<axis::Z, axis::Z>(moments) - (device::tau * velocitySetBase::cs2<scalar_t, 2>() * dUzdz);
         }
     };
 }
