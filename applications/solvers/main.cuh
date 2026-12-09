@@ -54,13 +54,22 @@ SourceFiles
 
 using namespace LBM;
 
+// #define POD
+
+#ifdef POD
+
 namespace LBM
 {
-
-    using highPrecision_t = double;
+    // using highPrecision_t = double;
+    using highPrecision_t = scalar_t;
 
     __device__ highPrecision_t dotProductResult = static_cast<highPrecision_t>(0);
     __device__ highPrecision_t phiNormSqResult = static_cast<highPrecision_t>(0);
+
+    constexpr device::label_t ReductionBlockSize = 1024; // Any multiple of 32 up to 1024
+    constexpr device::label_t MaxResidentThreads = 512 * 3;
+    // constexpr device::label_t MaxResidentReductionBlocks = MaxResidentThreads / ReductionBlockSize;
+    constexpr device::label_t MaxResidentReductionBlocks = 2;
 
     __launch_bounds__(block::maxThreads(), 1) static __global__ void UPrimeInitialisationKernel(
         const device::ptrColl_t devPtrs,
@@ -90,6 +99,39 @@ namespace LBM
         functionObjects::save(scaledResultNew, phi, idx);
     }
 
+    template <const device::label_t i, const device::label_t WarpSize = block::warp_size()>
+    __device__ __host__ __attribute__((pure)) [[nodiscard]] inline consteval device::label_t warpSumDelta() noexcept
+    {
+        return WarpSize >> (i + static_cast<device::label_t>(1));
+    }
+
+    template <const device::label_t WarpSize = block::warp_size()>
+    __device__ __host__ __attribute__((pure)) [[nodiscard]] inline consteval device::label_t n_warp_reductions() noexcept
+    {
+        device::label_t i = 0;
+        for (device::label_t o = WarpSize / static_cast<device::label_t>(2); o > static_cast<device::label_t>(0); o >>= static_cast<device::label_t>(1))
+        {
+            i++;
+        }
+        return i;
+    }
+
+    template <typename... Ts>
+    __device__ inline constexpr void warp_sum(Ts &...vals) noexcept
+    {
+        static_assert(sizeof...(Ts) > 0, "warp_sum requires at least one argument");
+
+        constexpr device::label_t WarpSize = block::warp_size();
+        static_assert((WarpSize & (WarpSize - 1)) == 0, "WarpSize must be a power of 2");
+
+        // Always reduce across the warp width (32), never block::n_warps()
+        device::constexpr_for<0, n_warp_reductions<WarpSize>()>(
+            [&](const auto i)
+            {
+                ((vals += __shfl_down_sync(0xffffffffu, vals, warpSumDelta<i>())), ...);
+            });
+    }
+
     __launch_bounds__(block::maxThreads(), 1) static __global__ void updatePODMode(
         const device::ptrCollection<3, scalar_t> U,
         const device::ptrCollection<3, scalar_t> UMean,
@@ -110,69 +152,37 @@ namespace LBM
         scalar_t *const __restrict__ phi_y = phi.ptr<1>();
         scalar_t *const __restrict__ phi_z = phi.ptr<2>();
 
-        const highPrecision_t invNorm = static_cast<highPrecision_t>(1) / math::sqrt(phiNormSqResult);
+        const highPrecision_t invNorm =
+            (phiNormSqResult > static_cast<highPrecision_t>(0))
+                ? static_cast<highPrecision_t>(1) / math::sqrt(phiNormSqResult)
+                : static_cast<highPrecision_t>(0);
         const highPrecision_t yHat = dotProductResult * invNorm;
-        const highPrecision_t yHatSq = yHat * yHat;
-        const highPrecision_t e = eta_i;
 
-        const highPrecision_t vHatX = static_cast<highPrecision_t>(phi_x[idx]) * invNorm;
-        const highPrecision_t vHatY = static_cast<highPrecision_t>(phi_y[idx]) * invNorm;
-        const highPrecision_t vHatZ = static_cast<highPrecision_t>(phi_z[idx]) * invNorm;
+        const scalar_t alpha = static_cast<scalar_t>(invNorm * (static_cast<highPrecision_t>(1) - eta_i * yHat * yHat));
+        const scalar_t beta = static_cast<scalar_t>((eta_i * yHat) / velocitySetBase::scale_i<highPrecision_t>());
 
-        const highPrecision_t ux = (static_cast<highPrecision_t>(Ux[idx]) - static_cast<highPrecision_t>(Mx[idx])) / velocitySetBase::scale_i<highPrecision_t>();
-        const highPrecision_t uy = (static_cast<highPrecision_t>(Uy[idx]) - static_cast<highPrecision_t>(My[idx])) / velocitySetBase::scale_i<highPrecision_t>();
-        const highPrecision_t uz = (static_cast<highPrecision_t>(Uz[idx]) - static_cast<highPrecision_t>(Mz[idx])) / velocitySetBase::scale_i<highPrecision_t>();
-
-        phi_x[idx] = static_cast<scalar_t>(vHatX + e * (ux * yHat - vHatX * yHatSq));
-        phi_y[idx] = static_cast<scalar_t>(vHatY + e * (uy * yHat - vHatY * yHatSq));
-        phi_z[idx] = static_cast<scalar_t>(vHatZ + e * (uz * yHat - vHatZ * yHatSq));
+        phi_x[idx] = alpha * phi_x[idx] + beta * (Ux[idx] - Mx[idx]);
+        phi_y[idx] = alpha * phi_y[idx] + beta * (Uy[idx] - My[idx]);
+        phi_z[idx] = alpha * phi_z[idx] + beta * (Uz[idx] - Mz[idx]);
     }
 
-    template <const device::label_t i>
-    __device__ __host__ [[nodiscard]] inline consteval device::label_t warpSumDelta() noexcept
-    {
-        return static_cast<device::label_t>(32) >> (i + static_cast<device::label_t>(1));
-    }
-
-    template <const device::label_t WarpSize>
-    __device__ __host__ __attribute__((pure)) [[nodiscard]] inline consteval device::label_t n_warp_reductions() noexcept
-    {
-        device::label_t i = 0;
-        for (device::label_t o = WarpSize / static_cast<device::label_t>(2); o > static_cast<device::label_t>(0); o >>= static_cast<device::label_t>(1))
-        {
-            i++;
-        }
-        return i;
-    }
-
-    template <typename... Ts>
-    __device__ inline constexpr void warp_sum(Ts &...vals) noexcept
-    {
-        static_assert(sizeof...(Ts) > 0, "warp_sum requires at least one argument");
-
-        device::constexpr_for<0, n_warp_reductions<block::n_warps()>()>(
-            [&](const auto i)
-            {
-                ((vals += __shfl_down_sync(0xffffffffu, vals, warpSumDelta<i>())), ...);
-            });
-    }
-
-    __launch_bounds__(block::maxThreads(), 1) static __global__ void dotProduct_stage1(
+    __launch_bounds__(ReductionBlockSize, MaxResidentReductionBlocks) static __global__ void dotProduct_stage1(
         const device::ptrCollection<3, scalar_t> U,
         const device::ptrCollection<3, scalar_t> UMean,
         const device::ptrCollection<3, scalar_t> phi,
         highPrecision_t *const ptrRestrict blockDotSums,
         highPrecision_t *const ptrRestrict blockNormSqSums)
     {
-        const thread::coordinate Tx;
-        const block::coordinate Bx;
-        const device::label_t idx = device::idx(Tx, Bx);
-        const device::label_t flatTid = block::idx(Tx);
-        const device::label_t lane = flatTid & 31;
-        const device::label_t warpId = flatTid >> 5;
+        constexpr device::label_t WarpSize = block::warp_size();
+        constexpr device::label_t nWarps = ReductionBlockSize / WarpSize;
 
-        __shared__ highPrecision_t warpDotSums[block::n_warps()];
-        __shared__ highPrecision_t warpNormSqSums[block::n_warps()];
+        const device::label_t tid = threadIdx.x;
+        const device::label_t idx = static_cast<device::label_t>(blockIdx.x) * ReductionBlockSize + tid;
+        const device::label_t lane = tid & (WarpSize - 1);
+        const device::label_t warpId = tid / WarpSize;
+
+        __shared__ highPrecision_t warpDotSums[nWarps];
+        __shared__ highPrecision_t warpNormSqSums[nWarps];
 
         const scalar_t *const __restrict__ Ux = U.ptr<0>();
         const scalar_t *const __restrict__ Uy = U.ptr<1>();
@@ -184,57 +194,73 @@ namespace LBM
         const scalar_t *const __restrict__ phi_y = phi.ptr<1>();
         const scalar_t *const __restrict__ phi_z = phi.ptr<2>();
 
-        const highPrecision_t ux = (static_cast<highPrecision_t>(Ux[idx]) - static_cast<highPrecision_t>(Mx[idx])) / velocitySetBase::scale_i<highPrecision_t>();
-        const highPrecision_t uy = (static_cast<highPrecision_t>(Uy[idx]) - static_cast<highPrecision_t>(My[idx])) / velocitySetBase::scale_i<highPrecision_t>();
-        const highPrecision_t uz = (static_cast<highPrecision_t>(Uz[idx]) - static_cast<highPrecision_t>(Mz[idx])) / velocitySetBase::scale_i<highPrecision_t>();
-        const highPrecision_t vx = static_cast<highPrecision_t>(phi_x[idx]);
-        const highPrecision_t vy = static_cast<highPrecision_t>(phi_y[idx]);
-        const highPrecision_t vz = static_cast<highPrecision_t>(phi_z[idx]);
-
-        highPrecision_t localDot = ux * vx + uy * vy + uz * vz;
-        highPrecision_t localNormSq = vx * vx + vy * vy + vz * vz;
-
-        warp_sum(localDot, localNormSq);
-
-        if (lane == 0)
+        // All warps reduce
         {
-            warpDotSums[warpId] = localDot;
-            warpNormSqSums[warpId] = localNormSq;
-        }
-        __syncthreads();
+            highPrecision_t localDot = static_cast<highPrecision_t>(0);
+            highPrecision_t localNormSq = static_cast<highPrecision_t>(0);
 
-        if (warpId == 0)
-        {
-            localDot = (lane < block::n_warps()) ? warpDotSums[lane] : static_cast<highPrecision_t>(0);
-            localNormSq = (lane < block::n_warps()) ? warpNormSqSums[lane] : static_cast<highPrecision_t>(0);
+            const device::label_t nCells = device::latticeMesh::nPoints[axis::X] * device::latticeMesh::nPoints[axis::Y] * device::latticeMesh::nPoints[axis::Z];
+
+            if (idx < nCells)
+            {
+                const highPrecision_t ux = (static_cast<highPrecision_t>(Ux[idx]) - static_cast<highPrecision_t>(Mx[idx]));
+                const highPrecision_t uy = (static_cast<highPrecision_t>(Uy[idx]) - static_cast<highPrecision_t>(My[idx]));
+                const highPrecision_t uz = (static_cast<highPrecision_t>(Uz[idx]) - static_cast<highPrecision_t>(Mz[idx]));
+                const highPrecision_t vx = static_cast<highPrecision_t>(phi_x[idx]);
+                const highPrecision_t vy = static_cast<highPrecision_t>(phi_y[idx]);
+                const highPrecision_t vz = static_cast<highPrecision_t>(phi_z[idx]);
+
+                localDot = ux * vx + uy * vy + uz * vz;
+                localNormSq = vx * vx + vy * vy + vz * vz;
+            }
 
             warp_sum(localDot, localNormSq);
 
             if (lane == 0)
             {
-                const device::label_t flatBlockId = blockIdx.x + device::latticeMesh::nBlocks[axis::X] * (blockIdx.y + device::latticeMesh::nBlocks[axis::Y] * blockIdx.z);
-                blockDotSums[flatBlockId] = localDot;
-                blockNormSqSums[flatBlockId] = localNormSq;
+                warpDotSums[warpId] = localDot;
+                warpNormSqSums[warpId] = localNormSq;
+            }
+        }
+
+        __syncthreads();
+
+        // First warp reduces sum of all warp reductions
+        if (warpId == 0)
+        {
+            static_assert(nWarps <= WarpSize, "Final warp reduction assumes at most WarpSize warps per block");
+
+            highPrecision_t localDot = (lane < nWarps) ? warpDotSums[lane] : static_cast<highPrecision_t>(0);
+            highPrecision_t localNormSq = (lane < nWarps) ? warpNormSqSums[lane] : static_cast<highPrecision_t>(0);
+
+            warp_sum(localDot, localNormSq);
+
+            if (lane == 0)
+            {
+                blockDotSums[blockIdx.x] = localDot;
+                blockNormSqSums[blockIdx.x] = localNormSq;
             }
         }
     }
-
-    constexpr const device::label_t ReductionBlockSize = 1024;
 
     __launch_bounds__(ReductionBlockSize, 1) static __global__ void dotProduct_stage2(
         const highPrecision_t *const ptrRestrict blockDotSums,
         const highPrecision_t *const ptrRestrict blockNormSqSums,
         const device::label_t nBlockSums)
     {
-        const device::label_t tid = threadIdx.x;
-        const device::label_t lane = tid & 31;
-        const device::label_t warpId = tid >> 5;
+        constexpr device::label_t WarpSize = block::warp_size();
+        constexpr device::label_t nWarps = ReductionBlockSize / WarpSize;
 
-        __shared__ highPrecision_t warpDotSums[ReductionBlockSize / block::warp_size()];
-        __shared__ highPrecision_t warpNormSqSums[ReductionBlockSize / block::warp_size()];
+        const device::label_t tid = threadIdx.x;
+        const device::label_t lane = tid & (WarpSize - 1);
+        const device::label_t warpId = tid / WarpSize;
+
+        __shared__ highPrecision_t warpDotSums[nWarps];
+        __shared__ highPrecision_t warpNormSqSums[nWarps];
 
         highPrecision_t sumDot = static_cast<highPrecision_t>(0);
         highPrecision_t sumNormSq = static_cast<highPrecision_t>(0);
+
         for (device::label_t i = tid; i < nBlockSums; i += ReductionBlockSize)
         {
             sumDot += blockDotSums[i];
@@ -252,18 +278,46 @@ namespace LBM
 
         if (warpId == 0)
         {
-            sumDot = (lane < block::n_warps()) ? warpDotSums[lane] : static_cast<highPrecision_t>(0);
-            sumNormSq = (lane < block::n_warps()) ? warpNormSqSums[lane] : static_cast<highPrecision_t>(0);
+            sumDot = static_cast<highPrecision_t>(0);
+            sumNormSq = static_cast<highPrecision_t>(0);
+
+            for (device::label_t i = lane; i < nWarps; i += WarpSize)
+            {
+                sumDot += warpDotSums[i];
+                sumNormSq += warpNormSqSums[i];
+            }
 
             warp_sum(sumDot, sumNormSq);
 
             if (lane == 0)
             {
-                dotProductResult = sumDot;
+                dotProductResult = sumDot / velocitySetBase::scale_i<highPrecision_t>();
                 phiNormSqResult = sumNormSq;
             }
         }
     }
+}
+
+#endif
+
+template <const host::label_t blockSize>
+__device__ __host__ [[nodiscard]] inline constexpr host::label_t ceilDiv(const host::label_t n) noexcept
+{
+    if constexpr (std::is_signed_v<host::label_t>)
+    {
+        if (n <= 0 || blockSize <= 0)
+        {
+            return 0;
+        }
+    }
+    else
+    {
+        if (n == 0 || blockSize == 0)
+        {
+            return 0;
+        }
+    }
+    return static_cast<host::label_t>(1) + (n - static_cast<host::label_t>(1)) / blockSize;
 }
 
 int main(const int argc, const char *const argv[])
@@ -305,57 +359,64 @@ int main(const int argc, const char *const argv[])
 
     programCtrl.allsync();
 
+    constexpr const bool do_test = false;
+    {
+        const host::label_t mesh_size = mesh.dimension<axis::X>() * mesh.dimension<axis::Y>() * mesh.dimension<axis::Z>();
+        const host::label_t n_reduction_blocks = mesh_size / ReductionBlockSize;
+        std::cout << "Mesh size: " << mesh_size << std::endl;
+        std::cout << "Reduction block size: " << ReductionBlockSize << std::endl;
+        std::cout << "Number of reduction blocks: " << n_reduction_blocks << std::endl;
+        std::cout << "Calculated number of reduction blocks: " << ceilDiv<ReductionBlockSize>(mesh_size) << std::endl;
+        std::cout << "Max resident threads: " << MaxResidentThreads << std::endl;
+        std::cout << "Max resident reduction blocks: " << MaxResidentReductionBlocks << std::endl;
+        if constexpr (do_test)
+        {
+            return 0;
+        }
+    }
+
     if (runTime::program_status.load() == runTime::GOOD)
     {
         RunTimeIO IO(mesh, programCtrl, rho, U, Pi, runTimeObjects, turbulenceStats);
 
-        // void *d_dotResult = nullptr;
-        // void *d_phiNormSq = nullptr;
-        // cudaGetSymbolAddress(&d_dotResult, dotProductResult);
-        // cudaGetSymbolAddress(&d_phiNormSq, phiNormSqResult);
+#ifdef POD
+        const host::label_t mesh_size = mesh.dimension<axis::X>() * mesh.dimension<axis::Y>() * mesh.dimension<axis::Z>();
+        const host::label_t n_reduction_blocks = ceilDiv<ReductionBlockSize>(mesh_size);
+        constexpr dim3 reductionBlock{static_cast<uint32_t>(ReductionBlockSize), 1, 1};
+        const dim3 stage1Grid{static_cast<uint32_t>(n_reduction_blocks), 1, 1};
+        auto &podStream = programCtrl.streams()[device::internalStreamID(0)];
 
-        // std::vector<highPrecision_t> dotProducts(programCtrl.nt() - programCtrl.latestTime());
-        // std::vector<highPrecision_t> norms(programCtrl.nt() - programCtrl.latestTime());
+        void *d_dotResult = nullptr;
+        void *d_phiNormSq = nullptr;
+        cudaGetSymbolAddress(&d_dotResult, dotProductResult);
+        cudaGetSymbolAddress(&d_phiNormSq, phiNormSqResult);
 
-        // const device::ptrCollection<3, scalar_t> ptrs = runTimeObjects.UMean(0);
+        const device::ptrCollection<3, scalar_t> ptrs = runTimeObjects.UMean(0);
+        const VectorField phi("phi", mesh, zeros<scalar_t, 3>(), programCtrl, true);
 
-        // const VectorField phi("phi", mesh, zeros<scalar_t, 3>(), programCtrl, true);
+        kernel::launch<UPrimeInitialisationKernel>(
+            mesh, podStream, momentBasedLBM.devPtrs()[0], ptrs, phi.ptr(0));
 
-        // kernel::launch<UPrimeInitialisationKernel>(
-        //     mesh,
-        //     programCtrl.streams()[device::internalStreamID(0)],
-        //     momentBasedLBM.devPtrs()[0], ptrs, phi.ptr(0));
+        const device::arrayBase<highPrecision_t> dotBlockSums(n_reduction_blocks, mesh, programCtrl);
+        const device::arrayBase<highPrecision_t> normSqBlockSums(n_reduction_blocks, mesh, programCtrl);
 
-        // const host::label_t nBlockSums = mesh.nBlocks<axis::X>() * mesh.nBlocks<axis::Y>() * mesh.nBlocks<axis::Z>();
+        kernel::launch<dotProduct_stage1, 0, reductionBlock>(
+            stage1Grid, podStream,
+            U.ptr(0), ptrs, phi.ptr(0),
+            dotBlockSums.ptr(0), normSqBlockSums.ptr(0));
 
-        // const device::arrayBase<highPrecision_t> dotBlockSums(nBlockSums, mesh, programCtrl);
-        // const device::arrayBase<highPrecision_t> normSqBlockSums(nBlockSums, mesh, programCtrl);
+        kernel::launch<dotProduct_stage2, 0, reductionBlock>(
+            dim3{1, 1, 1}, podStream,
+            dotBlockSums.ptr(0), normSqBlockSums.ptr(0),
+            static_cast<device::label_t>(n_reduction_blocks));
 
-        // kernel::launch<dotProduct_stage1>(
-        //     mesh,
-        //     programCtrl.streams()[device::internalStreamID(0)],
-        //     U.ptr(0),
-        //     ptrs,
-        //     phi.ptr(0),
-        //     dotBlockSums.ptr(0),
-        //     normSqBlockSums.ptr(0));
-        // programCtrl.streams().synchronize(device::internalStreamID(0));
-        // kernel::launch<dotProduct_stage2, 0, dim3{ReductionBlockSize, 1, 1}>(
-        //     dim3{1, 1, 1},
-        //     programCtrl.streams()[device::internalStreamID(0)],
-        //     dotBlockSums.ptr(0),
-        //     normSqBlockSums.ptr(0),
-        //     static_cast<device::label_t>(nBlockSums));
-        // programCtrl.streams().synchronize(device::internalStreamID(0));
+        kernel::launch<updatePODMode>(
+            mesh, podStream,
+            U.ptr(0), ptrs, phi.ptr(0),
+            static_cast<highPrecision_t>(0));
 
-        // kernel::launch<updatePODMode>(
-        //     mesh,
-        //     programCtrl.streams()[device::internalStreamID(0)],
-        //     U.ptr(0),
-        //     ptrs,
-        //     phi.ptr(0),
-        //     static_cast<highPrecision_t>(0));
-        // programCtrl.streams().synchronize(device::internalStreamID(0));
+        programCtrl.streams().synchronize(device::internalStreamID(0));
+#endif
 
         for (programCtrl.timeStep() = programCtrl.latestTime(); programCtrl.end(); programCtrl.timeStep()++)
         {
@@ -372,7 +433,9 @@ int main(const int argc, const char *const argv[])
                 {
                     IO.save<postProcess::LBMBin>();
 
-                    // phi.template save<postProcess::LBMBin>(IO.buffer(), programCtrl.timeStep());
+#ifdef POD
+                    phi.template save<postProcess::LBMBin>(IO.buffer(), programCtrl.timeStep());
+#endif
                 }
             }
 
@@ -386,34 +449,25 @@ int main(const int argc, const char *const argv[])
                 turbulenceStats.calculate();
             }
 
-            // programCtrl.streams().synchronize(device::internalStreamID(0));
+#ifdef POD
+            kernel::launch<dotProduct_stage1, 0, reductionBlock>(
+                stage1Grid, podStream,
+                U.ptr(0), ptrs, phi.ptr(0),
+                dotBlockSums.ptr(0), normSqBlockSums.ptr(0));
 
-            // kernel::launch<dotProduct_stage1>(
-            //     mesh, programCtrl.streams()[device::internalStreamID(0)], U.ptr(0), ptrs, phi.ptr(0),
-            //     dotBlockSums.ptr(0), normSqBlockSums.ptr(0));
+            kernel::launch<dotProduct_stage2, 0, reductionBlock>(
+                dim3{1, 1, 1}, podStream,
+                dotBlockSums.ptr(0), normSqBlockSums.ptr(0),
+                static_cast<device::label_t>(n_reduction_blocks));
 
-            // programCtrl.streams().synchronize(device::internalStreamID(0));
+            const highPrecision_t eta_i =
+                static_cast<highPrecision_t>(1) /
+                static_cast<highPrecision_t>(programCtrl.timeStep() - programCtrl.latestTime() + 1);
 
-            // kernel::launch<dotProduct_stage2, 0, dim3{ReductionBlockSize, 1, 1}>(
-            //     dim3{1, 1, 1}, programCtrl.streams()[device::internalStreamID(0)],
-            //     dotBlockSums.ptr(0), normSqBlockSums.ptr(0),
-            //     static_cast<device::label_t>(nBlockSums));
-
-            // programCtrl.streams().synchronize(device::internalStreamID(0));
-
-            // // cudaMemcpy(&dotProducts[programCtrl.timeStep() - programCtrl.latestTime()], d_dotResult, sizeof(highPrecision_t), cudaMemcpyDeviceToHost);
-            // // cudaMemcpy(&norms[programCtrl.timeStep() - programCtrl.latestTime()], d_phiNormSq, sizeof(highPrecision_t), cudaMemcpyDeviceToHost);
-
-            // // programCtrl.streams().synchronize(device::internalStreamID(0));
-
-            // const highPrecision_t eta_i = static_cast<highPrecision_t>(static_cast<highPrecision_t>(1) / static_cast<highPrecision_t>(programCtrl.timeStep() - programCtrl.latestTime() + 1));
-
-            // kernel::launch<updatePODMode>(
-            //     mesh,
-            //     programCtrl.streams()[device::internalStreamID(0)],
-            //     U.ptr(0), ptrs, phi.ptr(0), eta_i);
-
-            // programCtrl.streams().synchronize(device::internalStreamID(0));
+            kernel::launch<updatePODMode>(
+                mesh, podStream,
+                U.ptr(0), ptrs, phi.ptr(0), eta_i);
+#endif
         }
 
         programCtrl.allsync();
