@@ -298,8 +298,6 @@ namespace LBM
     }
 }
 
-#endif
-
 template <const host::label_t blockSize>
 __device__ __host__ [[nodiscard]] inline constexpr host::label_t ceilDiv(const host::label_t n) noexcept
 {
@@ -319,6 +317,8 @@ __device__ __host__ [[nodiscard]] inline constexpr host::label_t ceilDiv(const h
     }
     return static_cast<host::label_t>(1) + (n - static_cast<host::label_t>(1)) / blockSize;
 }
+
+#endif
 
 int main(const int argc, const char *const argv[])
 {
@@ -359,6 +359,8 @@ int main(const int argc, const char *const argv[])
 
     programCtrl.allsync();
 
+#ifdef POD
+
     constexpr const bool do_test = false;
     {
         const host::label_t mesh_size = mesh.dimension<axis::X>() * mesh.dimension<axis::Y>() * mesh.dimension<axis::Z>();
@@ -375,6 +377,8 @@ int main(const int argc, const char *const argv[])
         }
     }
 
+#endif
+
     if (runTime::program_status.load() == runTime::GOOD)
     {
         RunTimeIO IO(mesh, programCtrl, rho, U, Pi, runTimeObjects, turbulenceStats);
@@ -384,7 +388,7 @@ int main(const int argc, const char *const argv[])
         const host::label_t n_reduction_blocks = ceilDiv<ReductionBlockSize>(mesh_size);
         constexpr dim3 reductionBlock{static_cast<uint32_t>(ReductionBlockSize), 1, 1};
         const dim3 stage1Grid{static_cast<uint32_t>(n_reduction_blocks), 1, 1};
-        auto &podStream = programCtrl.streams()[device::internalStreamID(0)];
+        const deviceStream_t &podStream = programCtrl.streams()[device::internalStreamID(0)];
 
         void *d_dotResult = nullptr;
         void *d_phiNormSq = nullptr;
@@ -472,18 +476,20 @@ int main(const int argc, const char *const argv[])
 
         programCtrl.allsync();
 
-        // std::cout << "dotProduct history:" << std::endl;
-        // for (std::size_t i = 0; i < dotProducts.size(); i++)
-        // {
-        //     std::cout << dotProducts[i] << std::endl;
-        // }
-        // std::cout << std::endl;
+#ifdef POD
+// std::cout << "dotProduct history:" << std::endl;
+// for (std::size_t i = 0; i < dotProducts.size(); i++)
+// {
+//     std::cout << dotProducts[i] << std::endl;
+// }
+// std::cout << std::endl;
 
-        // std::cout << "normSq history:" << std::endl;
-        // for (std::size_t i = 0; i < norms.size(); i++)
-        // {
-        //     std::cout << norms[i] << std::endl;
-        // }
+// std::cout << "normSq history:" << std::endl;
+// for (std::size_t i = 0; i < norms.size(); i++)
+// {
+//     std::cout << norms[i] << std::endl;
+// }
+#endif
     }
 
     return 0;
