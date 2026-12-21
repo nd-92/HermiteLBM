@@ -98,13 +98,6 @@ namespace LBM
                 }
             }
 
-            // Prefetch devPtrs into L2
-            // device::constexpr_for<0, NUMBER_MOMENTS()>(
-            //     [&](const auto moment)
-            //     {
-            //         cache::prefetch<cache::Level::L2, cache::Policy::evict_last>(&(devPtrs.ptr<moment>()[idx]));
-            //     });
-
             // Read from global memory into shared
             Streaming::save(devPtrs, sharedBuffer, tid, idx);
 
@@ -215,10 +208,6 @@ namespace LBM
             const device::ptrCollection<6, scalar_t> writeBuffer,
             const device::label_t bzOffset)
         {
-            // __shared__ blockSharedBuffer sharedBuffer;
-
-            // constexpr const integralConstant<scalar_t, static_cast<scalar_t>(0)> v;
-
             __shared__ blockSharedBuffer sharedBuffer;
 
             momentBasedLBMKernel<VelocitySet, BoundaryConditionCase, Collision>::momentBasedLBM(devPtrs, readBuffer, writeBuffer, sharedBuffer, bzOffset);

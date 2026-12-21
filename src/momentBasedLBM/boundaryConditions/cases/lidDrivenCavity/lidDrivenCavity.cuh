@@ -91,11 +91,12 @@ namespace LBM
             // Get the ID in the shared memory buffer of the interior point
             const device::label_t tidInterior = idxInterior(Tx, boundaryNormal);
 
-            // Fixed density wall (low Mach number)
-            moments[0] = rho0();
-
-            // Wall velocities
-            velocityBoundaryCondition::apply<Base::periodic<axis::X>(), Base::periodic<axis::Y>(), Base::periodic<axis::Z>()>(boundaryNormal, moments);
+            // Apply velocity and constant density to the lid, otherwise adiabatic no slip wall
+            const bool North = point.value<axis::Y>() == device::latticeMesh::nPoints[axis::Y] - static_cast<device::label_t>(1);
+            moments[0] = North ? rho0() : sharedBuffer[idxShared<0>(tidInterior)];
+            moments[1] = North ? device::U_North[0] : static_cast<device::label_t>(0);
+            moments[2] = static_cast<device::label_t>(0);
+            moments[3] = static_cast<device::label_t>(0);
 
             // Apply a full non-equilibrium profile to the walls
             nonEquilibrium::apply(moments, boundaryNormal, sharedBuffer, tidInterior);
